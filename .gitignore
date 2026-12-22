@@ -1,4 +1,4 @@
-.venv/
+.venv
 __pycache__/
 *.py[cod]
 .mypy_cache/
@@ -36,3 +36,4 @@ checkpoints/
 *.onnx
 *.h5
 *.zip
+*.subject.pdf
