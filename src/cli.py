@@ -1,5 +1,6 @@
-"""Python Fire commands for the RAG scaffold."""
+"""Python Fire commands for the RAG pipeline."""
 
+import sqlite3
 from pathlib import Path
 from uuid import uuid4
 
@@ -58,7 +59,7 @@ class Cli:
                 raise ValueError(f"Corpus directory not found: {corpus}")
             ensure_writable_directory(index_dir)
             bm25.build_index(corpus, Path(index_dir), max_chunk_size)
-        except (ValueError, NotImplementedError) as exc:
+        except (ValueError, OSError, sqlite3.Error) as exc:
             _report_error(exc)
 
     def search(

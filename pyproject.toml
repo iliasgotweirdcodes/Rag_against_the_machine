@@ -7,11 +7,21 @@ requires-python = ">=3.10"
 dependencies = [
     "fire>=0.7.1",
     "pydantic>=2.14.4",
+    "torch>=2.2",
     "tqdm>=4.70.2",
+    "transformers>=4.51,<5",
 ]
 
 [tool.uv]
 package = false
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.uv.sources]
+torch = { index = "pytorch-cpu" }
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -22,6 +32,10 @@ exclude = ["data", ".venv"]
 [[tool.mypy.overrides]]
 module = ["fire", "tqdm"]
 ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+module = ["torch.*", "transformers.*"]
+follow_imports = "skip"
 
 [dependency-groups]
 dev = [

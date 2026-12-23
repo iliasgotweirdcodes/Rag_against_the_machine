@@ -51,12 +51,12 @@ def test_index_reports_missing_corpus(
     assert "Error: Corpus directory not found" in capsys.readouterr().out
 
 
-def test_index_reports_stub(
+def test_index_reports_empty_corpus(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Show the unfinished index method as a short message."""
+    """Report an empty corpus as a normal CLI error."""
     Cli().index(input_dir=str(tmp_path), index_dir=str(tmp_path / "index"))
-    assert "not implemented yet" in capsys.readouterr().out
+    assert "No readable source files" in capsys.readouterr().out
 
 
 def test_search_dataset_reports_missing_file(
@@ -201,10 +201,10 @@ def test_answer_dataset_reports_wrong_shape(
     assert "Error: Invalid JSON shape" in capsys.readouterr().out
 
 
-def test_answer_dataset_reports_stub(
+def test_answer_dataset_with_no_sources(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Show the unfinished generator as a short message."""
+    """Save a grounded fallback when no context is available."""
     path = tmp_path / "results.json"
     save_json(
         path,
@@ -221,7 +221,11 @@ def test_answer_dataset_reports_stub(
         student_search_results_path=str(path),
         save_directory=str(tmp_path / "answers"),
     )
-    assert "not implemented yet" in capsys.readouterr().out
+    output = load_json(tmp_path / "answers" / "results.json",
+                       StudentSearchResultsAndAnswer)
+    assert "could not find relevant source context" in (
+        output.search_results[0].answer
+    )
 
 
 def test_evaluate_reports_missing_input(
