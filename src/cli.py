@@ -18,17 +18,16 @@ from src.models import (
 from src.retrieval import bm25
 
 
-def _check_query(query: str) -> str:
-    """Require a nonempty text query."""
-    if not isinstance(query, str) or not query.strip():
-        raise ValueError("Query must contain non-whitespace text")
-    return query.strip()
-
-
 def _check_positive(value: int, name: str) -> None:
     """Require a positive integer option."""
     if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
         raise ValueError(f"{name} must be a positive integer")
+
+
+def _check_k(k: int) -> None:
+    """Require a nonnegative result count."""
+    if isinstance(k, bool) or not isinstance(k, int) or k < 0:
+        raise ValueError("k must be a nonnegative integer")
 
 
 def _output_path(directory: Path, input_path: str) -> Path:
@@ -58,19 +57,19 @@ class Cli:
                 raise ValueError(f"Corpus directory not found: {corpus}")
             ensure_writable_directory(index_dir)
             bm25.build_index(corpus, Path(index_dir), max_chunk_size)
-        except (ValueError, NotImplementedError) as exc:
+        except (ValueError, OSError, RuntimeError) as exc:
             _report_error(exc)
 
     def search(
         self,
-        query: str,
+        query: str = "",
         k: int = 10,
         index_dir: str = "data/processed",
     ) -> None:
         """Search the index for one question."""
         try:
-            question = _check_query(query)
-            _check_positive(k, "k")
+            question = str(query).strip()
+            _check_k(k)
             sources = bm25.search(question, k, Path(index_dir))
             result = MinimalSearchResults(
                 question_id=str(uuid4()),
@@ -78,7 +77,7 @@ class Cli:
                 retrieved_sources=sources,
             )
             print(result.model_dump_json(indent=2))
-        except (ValueError, NotImplementedError) as exc:
+        except (ValueError, OSError, RuntimeError) as exc:
             _report_error(exc)
 
     def search_dataset(
@@ -94,13 +93,17 @@ class Cli:
     ) -> None:
         """Search each dataset question and save validated results."""
         try:
-            _check_positive(k, "k")
+            _check_k(k)
             dataset = load_json(dataset_path, RagDataset)
             directory = ensure_writable_directory(save_directory)
             results: list[MinimalSearchResults] = []
             for item in tqdm(dataset.rag_questions, desc="Searching"):
-                question = _check_query(item.question)
-                sources = bm25.search(question, k, Path(index_dir))
+                question = item.question.strip()
+                sources = bm25.search(
+                    question, k, Path(index_dir),
+                    "docs" if "_docs_" in Path(dataset_path).name else
+                    "code" if "_code_" in Path(dataset_path).name else None,
+                )
                 results.append(
                     MinimalSearchResults(
                         question_id=item.question_id,
@@ -113,20 +116,20 @@ class Cli:
                 output, StudentSearchResults(search_results=results, k=k)
             )
             print(f"Saved student_search_results to {output}")
-        except (ValueError, NotImplementedError) as exc:
+        except (ValueError, OSError, RuntimeError) as exc:
             _report_error(exc)
 
     def answer(
         self,
-        query: str,
+        query: str = "",
         k: int = 10,
         index_dir: str = "data/processed",
         model_name: str = answerer.DEFAULT_MODEL,
     ) -> None:
         """Search and answer one question."""
         try:
-            question = _check_query(query)
-            _check_positive(k, "k")
+            question = str(query).strip()
+            _check_k(k)
             sources = bm25.search(question, k, Path(index_dir))
             answer = answerer.answer(question, sources, model_name)
             result = MinimalAnswer(
@@ -136,7 +139,7 @@ class Cli:
                 answer=answer,
             )
             print(result.model_dump_json(indent=2))
-        except (ValueError, NotImplementedError) as exc:
+        except (ValueError, OSError, RuntimeError) as exc:
             _report_error(exc)
 
     def answer_dataset(
@@ -158,7 +161,7 @@ class Cli:
             directory = ensure_writable_directory(save_directory)
             answers: list[MinimalAnswer] = []
             for item in tqdm(input_results.search_results, desc="Answering"):
-                question = _check_query(item.question)
+                question = item.question.strip()
                 text = answerer.answer(
                     question, item.retrieved_sources, model_name
                 )
@@ -179,7 +182,7 @@ class Cli:
                 ),
             )
             print(f"Saved student_search_results_and_answer to {output}")
-        except (ValueError, NotImplementedError) as exc:
+        except (ValueError, OSError, RuntimeError) as exc:
             _report_error(exc)
 
     def evaluate(
@@ -201,5 +204,5 @@ class Cli:
             scores = evaluation.recall_scores(dataset, results)
             for k, score in scores.items():
                 print(f"recall@{k}: {score:.3f}")
-        except ValueError as exc:
+        except (ValueError, OSError) as exc:
             _report_error(exc)

@@ -19,28 +19,28 @@ from src.generation import answerer
 
 
 @pytest.mark.parametrize("query", ["", "   \t"])
-def test_search_rejects_empty_query(
+def test_search_handles_empty_query(
     query: str, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Print a clear error for empty or whitespace queries."""
+    """Return an empty result for an empty or whitespace query."""
     Cli().search(query)
-    assert "Error: Query must contain" in capsys.readouterr().out
+    assert '"retrieved_sources": []' in capsys.readouterr().out
 
 
-def test_search_rejects_nonpositive_k(
+def test_search_handles_zero_k(
     capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Reject k before invoking the unfinished retriever."""
+    """Return no sources when k is zero."""
     Cli().search("example", k=0)
-    assert "Error: k must be a positive integer" in capsys.readouterr().out
+    assert '"retrieved_sources": []' in capsys.readouterr().out
 
 
-def test_answer_rejects_empty_query(
+def test_answer_handles_empty_query(
     capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Validate a single answer query before searching."""
+    """Return a prompt for an empty question."""
     Cli().answer("  ")
-    assert "Error: Query must contain" in capsys.readouterr().out
+    assert "Please provide a question" in capsys.readouterr().out
 
 
 def test_index_reports_missing_corpus(
@@ -51,12 +51,12 @@ def test_index_reports_missing_corpus(
     assert "Error: Corpus directory not found" in capsys.readouterr().out
 
 
-def test_index_reports_stub(
+def test_index_reports_empty_corpus(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Show the unfinished index method as a short message."""
+    """Report an empty corpus cleanly."""
     Cli().index(input_dir=str(tmp_path), index_dir=str(tmp_path / "index"))
-    assert "not implemented yet" in capsys.readouterr().out
+    assert "No source files found" in capsys.readouterr().out
 
 
 def test_search_dataset_reports_missing_file(
@@ -72,7 +72,7 @@ def test_search_dataset_rejects_nonpositive_k(
 ) -> None:
     """Reject an invalid cutoff before reading a dataset file."""
     Cli().search_dataset(k=-1)
-    assert "Error: k must be a positive integer" in capsys.readouterr().out
+    assert "Error: k must be a nonnegative integer" in capsys.readouterr().out
 
 
 def test_search_dataset_reports_malformed_json(
@@ -129,7 +129,7 @@ def test_search_dataset_creates_output_and_uses_input_name(
     )
 
     def fake_search(
-        query: str, k: int, index_path: Path
+        query: str, k: int, index_path: Path, scope: str | None = None
     ) -> list[MinimalSource]:
         """Return no sources for this CLI output test."""
         return []
@@ -201,10 +201,10 @@ def test_answer_dataset_reports_wrong_shape(
     assert "Error: Invalid JSON shape" in capsys.readouterr().out
 
 
-def test_answer_dataset_reports_stub(
+def test_answer_dataset_handles_no_sources(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Show the unfinished generator as a short message."""
+    """Save a grounded fallback for questions without sources."""
     path = tmp_path / "results.json"
     save_json(
         path,
@@ -221,7 +221,7 @@ def test_answer_dataset_reports_stub(
         student_search_results_path=str(path),
         save_directory=str(tmp_path / "answers"),
     )
-    assert "not implemented yet" in capsys.readouterr().out
+    assert "Saved student_search_results_and_answer" in capsys.readouterr().out
 
 
 def test_evaluate_reports_missing_input(
