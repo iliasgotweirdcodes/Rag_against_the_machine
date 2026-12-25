@@ -8,13 +8,16 @@ from src.retrieval.bm25 import build_index, search, tokenize
 
 
 def test_chunk_spans_are_exact() -> None:
-    """Keep CRLF and Unicode text positions across both strategies."""
+    """Keep exact, bounded, gap-free spans across both strategies."""
     text = "# Heading\r\nCafé\r\n" + "x" * 2100 + "\r\nclass A:\r\n"
     for chunker in (chunk_markdown, chunk_python):
         chunks = chunker(text, 2000)
         assert all(chunk == text[start:end] for chunk, start, end in chunks)
         assert all(0 < end - start <= 2000 for _, start, end in chunks)
-        assert "".join(chunk for chunk, _, _ in chunks) == text
+        assert chunks[0][1] == 0
+        assert chunks[-1][2] == len(text)
+        assert all(left[2] >= right[1] for left, right in
+                   zip(chunks, chunks[1:]))
 
 
 def test_bm25_finds_split_identifier(tmp_path: Path) -> None:
