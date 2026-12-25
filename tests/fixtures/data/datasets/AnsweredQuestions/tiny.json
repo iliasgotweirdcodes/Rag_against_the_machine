@@ -1,0 +1,54 @@
+{
+  "rag_questions": [
+    {
+      "question_id": "fixture-alpha",
+      "question": "What does alpha return?",
+      "answer": "A",
+      "sources": [{
+        "file_path": "data/raw/mini/alpha.py",
+        "first_character_index": 0,
+        "last_character_index": 28
+      }]
+    },
+    {
+      "question_id": "fixture-beta",
+      "question": "What does beta do?",
+      "answer": "It adds one.",
+      "sources": [{
+        "file_path": "data/raw/mini/beta.py",
+        "first_character_index": 0,
+        "last_character_index": 38
+      }]
+    },
+    {
+      "question_id": "fixture-start",
+      "question": "Where do you start?",
+      "answer": "Run alpha.",
+      "sources": [{
+        "file_path": "data/raw/mini/docs/start.md",
+        "first_character_index": 0,
+        "last_character_index": 39
+      }]
+    },
+    {
+      "question_id": "fixture-usage",
+      "question": "How is beta called?",
+      "answer": "With a number.",
+      "sources": [{
+        "file_path": "data/raw/mini/docs/usage.md",
+        "first_character_index": 0,
+        "last_character_index": 34
+      }]
+    },
+    {
+      "question_id": "fixture-notes",
+      "question": "What are alpha and beta?",
+      "answer": "Small examples.",
+      "sources": [{
+        "file_path": "data/raw/mini/notes.txt",
+        "first_character_index": 0,
+        "last_character_index": 35
+      }]
+    }
+  ]
+}

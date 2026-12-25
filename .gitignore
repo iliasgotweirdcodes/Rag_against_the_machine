@@ -17,6 +17,9 @@ data/processed/*
 data/output/*
 !data/output/search_results/
 !data/output/search_results_and_answer/
+!data/output/reports/
+data/output/reports/*
+!data/output/reports/dataset_exploration.md
 data/output/search_results/*
 !data/output/search_results/.gitkeep
 data/output/search_results_and_answer/*
