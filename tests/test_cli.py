@@ -1,6 +1,8 @@
 """Tests for CLI validation and batch output paths."""
 
 import json
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -34,6 +36,17 @@ def test_search_handles_zero_k(
     """Reject a zero cutoff before searching."""
     Cli().search("example", k=0)
     assert "Error: k must be an integer between" in capsys.readouterr().out
+
+
+def test_cli_error_has_nonzero_exit_without_traceback() -> None:
+    """A shell caller can detect a reported validation failure."""
+    result = subprocess.run(
+        [sys.executable, "-m", "src", "search", ""],
+        capture_output=True, text=True, check=False,
+    )
+    assert result.returncode == 1
+    assert "Error: query must not be empty" in result.stdout
+    assert "Traceback" not in result.stderr
 
 
 def test_answer_handles_empty_query(

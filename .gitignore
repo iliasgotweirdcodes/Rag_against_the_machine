@@ -12,6 +12,10 @@ dist/
 
 data/raw/*
 !data/raw/.gitkeep
+data/datasets/AnsweredQuestions/*
+!data/datasets/AnsweredQuestions/.gitkeep
+data/datasets/UnansweredQuestions/*
+!data/datasets/UnansweredQuestions/.gitkeep
 data/processed/*
 !data/processed/.gitkeep
 data/output/*

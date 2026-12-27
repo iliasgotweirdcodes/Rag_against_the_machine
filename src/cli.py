@@ -18,6 +18,7 @@ from src.models import (
 from src.retrieval import bm25
 
 MAX_K = 100
+HAD_ERROR = False
 
 
 def _check_positive(value: int, name: str) -> None:
@@ -47,6 +48,8 @@ def _output_path(directory: Path, input_path: str) -> Path:
 
 def _report_error(error: Exception) -> None:
     """Print a short CLI error without a traceback."""
+    global HAD_ERROR
+    HAD_ERROR = True
     detail = str(error).splitlines()[0] if str(error) else type(error).__name__
     print(f"Error: {detail}")
 
@@ -241,10 +244,10 @@ class Cli:
                         search_results=answers, k=input_results.k
                     ),
                 )
-                print(
+                _report_error(InterruptedError(
                     f"Interrupted; saved {len(answers)} answers "
                     f"to {checkpoint}"
-                )
+                ))
                 return
             save_json(output, StudentSearchResultsAndAnswer(
                 search_results=answers, k=input_results.k
