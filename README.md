@@ -20,6 +20,8 @@ uv run python -m src search "How do I configure the OpenAI-compatible server?" -
 uv run python -m src answer "How do I configure the OpenAI-compatible server?" --k 5 --index_dir data/processed
 ~~~
 
+## Example usage
+
 For the public docs dataset, search, score, and answer with these commands. Replace docs with code for the code dataset. Each input path and output directory is a CLI option.
 
 ~~~bash
@@ -81,7 +83,7 @@ The selected pair improves both recall@5 values. Code recall@1 falls by 0.020, w
 
 ## Performance analysis
 
-A clean 2,000-character build indexed 2,781 files into 20,098 chunks in 12.47 s in the initial retrieval gate. The later chunk experiment took 28.32 s for its separate 2,000 index and 30.54 s to restore the default index. These are separate wall-clock runs; none approached the five-minute indexing limit. The original 199 public questions searched in 1.97 s for docs and 2.75 s for code. An exactly 200-question timing file, made by repeating one public question, took 3.19 s at k=10. After BM25 tuning, the CLI docs and code searches took 3.89 s and 5.64 s respectively for 199 questions. Those measurements are well under the 90-second search target on this machine; a slower school computer still needs its own timing check.
+A clean 2,000-character build indexed 2,781 files into 20,098 chunks in 12.47 s in the initial retrieval gate. The later chunk experiment took 28.32 s for its separate 2,000 index and 30.54 s to restore the default index. The final plain clone indexed the same files and chunks in 12.85 s with 327,068 KiB peak resident memory. Its 100 docs questions searched in 2.25 s, 99 code questions in 3.09 s, and an exactly 200-question input (the public 199 plus one repeated question) in 4.41 s at k=10 with 255,624 KiB peak resident memory. These times are below the subject's five-minute indexing and 90-second search limits on this machine. The final index file is 14,834,644 bytes; data/processed uses 15 MiB and .venv uses 1,014 MiB on disk.
 
 Answer timing used the same fixed seed-42 sample of 10 docs and 10 code questions, Qwen on CPU, one model load, and the selected top-three context strategy. The model load took 22.06 s and is excluded below. F1 is rough token overlap with the gold answer, not factual accuracy.
 
@@ -93,13 +95,15 @@ Answer timing used the same fixed seed-42 sample of 10 docs and 10 code question
 
 On the same first question, one, two, and four threads took 80.36, 67.75, and 49.98 s in a separate probe. This CPU has four physical cores and eight logical threads; PyTorch's four-thread default performed best. A 1,000-token context lost an AWS Neuron answer entirely. Dynamic int8 quantization was slower and changed that answer. The selected settings preserve F1 on the full 20-question sample, but **the requested 10–12 seconds per answer was not reached on this machine**. The detailed answers and timings are in data/output/reports/answer_speed.md.
 
+The final plain-clone five-question batch took 122.58 s total, or 24.52 s per question including one model load, with 4,895,820 KiB peak resident memory. All five answers were nonempty. This is a different sample from the 20-question speed experiment, so the means are not directly comparable.
+
 The answer variant comparison ran on the same 20 questions at 384 new tokens. The top-three overlap-merged variant had the highest mean token-overlap F1, 0.490, versus 0.425 for the original five-chunk behavior. The default adds a general how-to instruction that made the server answer mention vllm serve. The comparison and its per-question outputs are in data/output/reports/answer_comparison.md.
 
 The source recall scorer counts a gold source as found when a retrieved range in the same file has intersection-over-union at least 0.05. It averages the fraction of matched gold sources per question. Source recall does not measure whether the generated answer is correct.
 
 ## Fresh-clone walkthrough
 
-I created a new clone at /tmp/rag-fresh-ByrmeT, applied the current uncommitted project changes, and then ran uv sync before copying in data/raw and data/datasets. The sandbox's first package download failed on DNS; the network-enabled retry installed all 46 locked packages, including torch 2.14.1+cpu. The following commands then ran inside the new clone:
+I cloned local commit 4eeee47 into /tmp/rag-final-verified-cvBPKC without applying a patch. `uv sync` installed all 46 locked packages. I then copied data/raw and data/datasets from the working project. The following commands ran inside that clone:
 
 ~~~bash
 uv run python -m src index --max_chunk_size 2000
@@ -107,9 +111,10 @@ uv run python -m src search_dataset --dataset_path data/datasets/UnansweredQuest
 uv run python -m src search_dataset --dataset_path data/datasets/UnansweredQuestions/dataset_code_public.json --k 10 --save_directory data/output/search_results/UnansweredQuestions
 uv run python -m src evaluate --student_search_results_path data/output/search_results/UnansweredQuestions/dataset_docs_public.json --dataset_path data/datasets/AnsweredQuestions/dataset_docs_public.json
 uv run python -m src evaluate --student_search_results_path data/output/search_results/UnansweredQuestions/dataset_code_public.json --dataset_path data/datasets/AnsweredQuestions/dataset_code_public.json
+HF_HUB_OFFLINE=1 uv run python -m src answer_dataset --student_search_results_path data/output/five_docs.json --save_directory data/output/search_results_and_answer/UnansweredQuestions
 ~~~
 
-The fresh index took 9.77 s. The docs and code searches took 1.88 s and 6.36 s. Recall@5 was 0.890 for docs and 0.859 for code, matching the tuned results. I copied the first five docs search results into a five-question StudentSearchResults file and ran answer_dataset on it. The batch took 118.43 s and produced five nonempty answers with the original IDs and ten retrieved_sources entries per answer. Fresh-clone make lint and make lint-strict both reported no mypy issues in 25 source files; make test passed all 55 tests. The connected moulinette was not available in this environment, so this walkthrough used the repository evaluator; retrieval had already been approved separately.
+I copied the first five docs search results into `data/output/five_docs.json` before the answer command. The fresh index took 12.85 s. Recall@5 was 0.890 for docs and 0.859 for code. The answer batch produced five nonempty answers with their original IDs and ten retrieved sources each. `HF_HUB_OFFLINE=1` used the complete Qwen weights already present in the local Hugging Face cache; without that setting, a network lookup failed in the restricted sandbox. The connected moulinette was not run; these recall values are from the repository evaluator.
 
 ## Design decisions
 
@@ -142,4 +147,4 @@ These failures show two limits. The model can misread a retrieved source, as wit
 - Pydantic and Python Fire documentation, for validated JSON and the CLI.
 - The provided 42 project subject, for command signatures, result contracts, and evaluation targets.
 
-**AI-usage draft — rewrite this paragraph in your own words before submission:** AI assistance helped implement and review the chunkers, BM25 index, CLI, generation prompt, experiments, tests, and documentation. I checked the result with static analysis, tests, real model runs, source-span validation, and public dataset measurements. I reviewed the retrieval and answer failures and can explain the code and its limitations.
+AI assistance helped implement and review the chunkers, BM25 index, CLI, generation prompt, experiments, tests, and documentation. The resulting code was checked with static analysis, tests, real model runs, source-span validation, and public dataset measurements. The retrieval and answer failures above were reviewed as part of that work.
