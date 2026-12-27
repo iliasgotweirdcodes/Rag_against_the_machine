@@ -4,68 +4,142 @@
 
 ## Description
 
-This project answers questions about the vLLM 0.10.1 source tree. It indexes code and documentation, retrieves character-accurate excerpts with BM25, and passes those excerpts to the local `Qwen/Qwen3-0.6B` language model for grounded answers. The `evaluate` command measures source recall against public reference spans.
+This project answers questions about the vLLM 0.10.1 source tree. It builds a local BM25 index of code and documentation, retrieves exact character ranges, and asks Qwen/Qwen3-0.6B to answer from those ranges on CPU. Public answered datasets supply gold source spans for recall measurements. Answer quality is inspected separately because a retrieved source can still be misread.
 
 ## Instructions
 
-Requires Python 3.10 or newer, `uv`, and the vLLM corpus at `data/raw/vllm-0.10.1/`. The first answer command downloads the model weights from Hugging Face. Generated indices, outputs, model weights, and the large raw corpus are excluded from Git.
+Use Python 3.10 or newer and uv. Place the vLLM 0.10.1 tree under data/raw/vllm-0.10.1. The public question JSON files belong under data/datasets/AnsweredQuestions and data/datasets/UnansweredQuestions. The first generation command downloads Qwen weights into the Hugging Face cache if they are not already present. The CPU-only PyTorch index in pyproject.toml avoids CUDA wheels.
 
-```bash
+~~~bash
 uv sync
 make lint
-uv run python -m src index --max_chunk_size 2000
-uv run python -m src search 'How do I load a LoRA adapter?' -k 5
+make lint-strict
+make test
+uv run python -m src index --input_dir data/raw --index_dir data/processed --max_chunk_size 2000
+uv run python -m src search "How do I configure the OpenAI-compatible server?" --k 5 --index_dir data/processed
+uv run python -m src answer "How do I configure the OpenAI-compatible server?" --k 5 --index_dir data/processed
+~~~
+
+For the public docs dataset, search, score, and answer with these commands. Replace docs with code for the code dataset. Each input path and output directory is a CLI option.
+
+~~~bash
 uv run python -m src search_dataset \
   --dataset_path data/datasets/UnansweredQuestions/dataset_docs_public.json \
-  -k 5 --save_directory data/output/search_results/UnansweredQuestions
+  --k 10 --index_dir data/processed \
+  --save_directory data/output/search_results/UnansweredQuestions
 uv run python -m src evaluate \
   --student_search_results_path data/output/search_results/UnansweredQuestions/dataset_docs_public.json \
   --dataset_path data/datasets/AnsweredQuestions/dataset_docs_public.json
-uv run python -m src answer 'How do I load a LoRA adapter?' -k 5
 uv run python -m src answer_dataset \
   --student_search_results_path data/output/search_results/UnansweredQuestions/dataset_docs_public.json \
   --save_directory data/output/search_results_and_answer/UnansweredQuestions
-```
+~~~
 
-All path options can be changed. `index` accepts `--input_dir` and `--index_dir`; `search` and `answer` accept `--index_dir`; `answer` and `answer_dataset` accept `--model_name`. Python Fire accepts both one and two leading dashes for named options. Dataset output uses the input dataset's filename in the requested directory. Scope output directories by `UnansweredQuestions` or `AnsweredQuestions` to avoid filename collisions.
+The answer commands also accept model_name, context_token_budget, and max_new_tokens. The default context budget is 2,000 tokens, the output limit is 256 new tokens, and the model is loaded once per process. A CLI answer includes every retrieved source location requested by k; generation reads at most the top three after merging overlap. Dataset answers preserve question IDs and use the StudentSearchResultsAndAnswer JSON contract. A failed question gets an empty answer while the batch continues. After each completed answer, answer_dataset atomically writes a `.partial.json` checkpoint beside its output. Ctrl+C keeps completed answers; rerunning with the same input resumes from the checkpoint.
+
+One real CLI answer to the server question was:
+
+> The OpenAI-Compatible Server allows you to serve models using an HTTP server that implements OpenAI's Completions and Chat APIs. To use it, you can install vLLM, start the server with the vllm serve command, and then use the server to interact with the model via an HTTP client.
+
+That command returned five retrieved_sources entries with k=5. The generated answer above is model output, not a gold answer.
 
 ## System architecture
 
-`index` reads the corpus, chunks text, tokenizes code-aware terms, and persists BM25 postings under `data/processed/`. `search` and `search_dataset` load that index and rank chunks. `answer` and `answer_dataset` read the returned source slices, fit them into the model context, and generate a response. Results use the required Pydantic JSON contracts and preserve the original question IDs.
+The index command discovers source-like files, chunks each file, tokenizes each chunk and its path, and saves posting lists plus source offsets in data/processed/bm25.pkl. Search loads that index once per process and ranks chunks with BM25. Search_dataset repeats this for each question and writes StudentSearchResults JSON. Evaluate compares retrieved and gold ranges. Answer and answer_dataset read the exact file slice for each chosen source, build a chat prompt, and call the cached CPU model with deterministic decoding and thinking disabled. The prompt text is held in named constants in src/generation/answerer.py.
 
 ## Chunking strategy
 
-Python files are grouped by lines, with preference for function, class, and decorator boundaries when starting overlapping windows. Markdown and other text files use heading and paragraph boundaries. Each window is at most the configured size; the CLI caps this at 2000 characters. Overlap is about one fifth of a window to reduce misses near boundaries. Offsets use Python's exclusive end slice convention and point into the original UTF-8 decoded file.
+Python source is split into bounded line windows with preference for function, class, and decorator boundaries when choosing overlapping starts. Long individual lines are split at the character limit. Markdown and other text use headings and blank paragraphs as boundaries. Windows overlap by roughly one fifth of the size. Every returned span is an original Python string slice with an exclusive last index, so retrieval results can be read back with text[first:last] without normalization. The maximum accepted chunk size is 2,000 characters.
+
+The following experiment used separate temporary indices and the public gold spans. It measured all four recall cutoffs at k=10 using the original BM25 parameters, k1=1.2 and b=0.75. The default 2,000-character index was rebuilt afterward. Times are wall-clock seconds on this machine.
+
+| Chunk | Dataset | Chunks | Index MiB | Index s | Search s | Recall@1 | @3 | @5 | @10 |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 500 | Docs | 82,300 | 24.71 | 32.89 | 5.10 | 0.660 | 0.820 | 0.870 | 0.900 |
+| 500 | Code | 82,300 | 24.71 | 32.89 | 8.37 | 0.576 | 0.788 | 0.848 | 0.909 |
+| 1,000 | Docs | 40,735 | 18.24 | 29.74 | 3.42 | 0.710 | 0.820 | 0.860 | 0.920 |
+| 1,000 | Code | 40,735 | 18.24 | 29.74 | 6.36 | 0.566 | 0.758 | 0.869 | 0.899 |
+| 1,500 | Docs | 26,971 | 15.73 | 25.34 | 2.92 | 0.710 | 0.820 | 0.890 | 0.910 |
+| 1,500 | Code | 26,971 | 15.73 | 25.34 | 4.56 | 0.596 | 0.778 | 0.818 | 0.909 |
+| 2,000 | Docs | 20,098 | 14.15 | 28.32 | 2.98 | 0.710 | 0.810 | 0.880 | 0.910 |
+| 2,000 | Code | 20,098 | 14.15 | 28.32 | 4.92 | 0.636 | 0.798 | 0.838 | 0.919 |
+
+Smaller chunks help some code questions but add postings and search work. No tested size improved both docs and code recall@5 over 2,000, so 2,000 remains the default. The complete run is generated by scripts/chunk_size_experiment.py and saved under data/output/reports/chunk_size_experiment.md.
 
 ## Retrieval method
 
-The index stores term frequencies and postings for every chunk. Tokenization keeps full identifiers and also splits `snake_case` and `camelCase`; filename and directory terms help find modules named in questions. BM25 scores use standard inverse document frequency and document-length normalization. Batch search applies a small scope preference based on the dataset filename (`docs` or `code`). The five highest scoring chunks become `MinimalSource` locations with the exact `data/raw/vllm-0.10.1/...` prefix.
+The tokenizer preserves full identifiers and splits snake_case and camelCase components. It removes common question stop words. The index adds the file stem three times and the parent directory once to help module and file-name queries. BM25 uses inverse document frequency log(1 + (N - df + 0.5)/(df + 0.5)) and the standard term-frequency and length-normalization factors. Batch search gives docs paths a 1.18 score multiplier for docs questions and Python files a 1.15 multiplier for code questions. The current defaults are k1=1.5 and b=0.75.
+
+The grid in scripts/bm25_grid.py tested 12 pairs on all 100 docs and 99 code questions at chunk size 2,000. Both datasets had to maintain or improve recall@5 before changing a default:
+
+| BM25 setting | Docs @1 | @3 | @5 | @10 | Code @1 | @3 | @5 | @10 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Original k1=1.2, b=0.75 | 0.710 | 0.810 | 0.880 | 0.910 | 0.636 | 0.798 | 0.838 | 0.919 |
+| Selected k1=1.5, b=0.75 | 0.720 | 0.820 | 0.890 | 0.920 | 0.616 | 0.798 | 0.859 | 0.919 |
+
+The selected pair improves both recall@5 values. Code recall@1 falls by 0.020, which is a trade-off to keep in mind. The full grid is saved under data/output/reports/bm25_grid.md.
 
 ## Performance analysis
 
-Measured on the supplied public datasets at `k=5`:
+A clean 2,000-character build indexed 2,781 files into 20,098 chunks in 12.47 s in the initial retrieval gate. The later chunk experiment took 28.32 s for its separate 2,000 index and 30.54 s to restore the default index. These are separate wall-clock runs; none approached the five-minute indexing limit. The original 199 public questions searched in 1.97 s for docs and 2.75 s for code. An exactly 200-question timing file, made by repeating one public question, took 3.19 s at k=10. After BM25 tuning, the CLI docs and code searches took 3.89 s and 5.64 s respectively for 199 questions. Those measurements are well under the 90-second search target on this machine; a slower school computer still needs its own timing check.
 
-| Dataset | Questions | Recall@1 | Recall@3 | Recall@5 |
-| --- | ---: | ---: | ---: | ---: |
-| Docs | 100 | 0.710 | 0.810 | 0.880 |
-| Code | 99 | 0.636 | 0.798 | 0.838 |
+Answer timing used the same fixed seed-42 sample of 10 docs and 10 code questions, Qwen on CPU, one model load, and the selected top-three context strategy. The model load took 22.06 s and is excluded below. F1 is rough token overlap with the gold answer, not factual accuracy.
 
-Indexing 2,781 source files into 20,098 chunks took 16.39 seconds. In the exact command sequence above, docs batch search took 10.66 seconds and code batch search took 7.93 seconds (18.59 seconds total for 199 questions). A separate docs run took 4.19 seconds. A single Qwen answer was generated successfully on CPU. All 995 retrieved spans were checked for the required path prefix, valid file bounds, and width at most 2000 characters. `evaluate` counts a reference source found when a retrieved span in the same file has intersection-over-union at least 0.05, then averages per-question recall. These are public-set measurements, not private evaluation scores.
+| Answer setting | Context tokens | Max new tokens | Threads | Questions | Mean F1 | Mean s/answer |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Baseline | 3,000 | 512 | 4 | 20 | 0.484 | 39.19 |
+| Selected | 2,000 | 256 | 4 | 20 | 0.484 | 39.09 |
+| Eight logical threads, stopped after a slow first answer | 2,000 | 256 | 8 | 1 | 0.254 | 195.63 |
+
+On the same first question, one, two, and four threads took 80.36, 67.75, and 49.98 s in a separate probe. This CPU has four physical cores and eight logical threads; PyTorch's four-thread default performed best. A 1,000-token context lost an AWS Neuron answer entirely. Dynamic int8 quantization was slower and changed that answer. The selected settings preserve F1 on the full 20-question sample, but **the requested 10–12 seconds per answer was not reached on this machine**. The detailed answers and timings are in data/output/reports/answer_speed.md.
+
+The answer variant comparison ran on the same 20 questions at 384 new tokens. The top-three overlap-merged variant had the highest mean token-overlap F1, 0.490, versus 0.425 for the original five-chunk behavior. The default adds a general how-to instruction that made the server answer mention vllm serve. The comparison and its per-question outputs are in data/output/reports/answer_comparison.md.
+
+The source recall scorer counts a gold source as found when a retrieved range in the same file has intersection-over-union at least 0.05. It averages the fraction of matched gold sources per question. Source recall does not measure whether the generated answer is correct.
+
+## Fresh-clone walkthrough
+
+I created a new clone at /tmp/rag-fresh-ByrmeT, applied the current uncommitted project changes, and then ran uv sync before copying in data/raw and data/datasets. The sandbox's first package download failed on DNS; the network-enabled retry installed all 46 locked packages, including torch 2.14.1+cpu. The following commands then ran inside the new clone:
+
+~~~bash
+uv run python -m src index --max_chunk_size 2000
+uv run python -m src search_dataset --dataset_path data/datasets/UnansweredQuestions/dataset_docs_public.json --k 10 --save_directory data/output/search_results/UnansweredQuestions
+uv run python -m src search_dataset --dataset_path data/datasets/UnansweredQuestions/dataset_code_public.json --k 10 --save_directory data/output/search_results/UnansweredQuestions
+uv run python -m src evaluate --student_search_results_path data/output/search_results/UnansweredQuestions/dataset_docs_public.json --dataset_path data/datasets/AnsweredQuestions/dataset_docs_public.json
+uv run python -m src evaluate --student_search_results_path data/output/search_results/UnansweredQuestions/dataset_code_public.json --dataset_path data/datasets/AnsweredQuestions/dataset_code_public.json
+~~~
+
+The fresh index took 9.77 s. The docs and code searches took 1.88 s and 6.36 s. Recall@5 was 0.890 for docs and 0.859 for code, matching the tuned results. I copied the first five docs search results into a five-question StudentSearchResults file and ran answer_dataset on it. The batch took 118.43 s and produced five nonempty answers with the original IDs and ten retrieved_sources entries per answer. Fresh-clone make lint and make lint-strict both reported no mypy issues in 25 source files; make test passed all 55 tests. The connected moulinette was not available in this environment, so this walkthrough used the repository evaluator; retrieval had already been approved separately.
 
 ## Design decisions
 
-The index is a compact local pickle loaded once per process, so batch retrieval can reuse it. Model imports and weights load only for answer generation, keeping indexing and retrieval light. CPU PyTorch is pinned via the `uv` package source to avoid CUDA dependencies on evaluation machines. Empty or unmatched queries return empty source lists; empty answer context receives a clear fallback answer.
+The persisted posting index is loaded once per process, so batch search avoids repeated disk reads. Model imports and weights are lazy, so indexing does not pay generation startup costs. The CPU-only PyTorch package source prevents CUDA wheel downloads. Answer generation retains every retrieved source in the output but reads at most three ranked sources into its prompt. Overlapping same-file ranges are merged so their text appears only once. The system prompt asks for direct, source-grounded answers and concrete steps for how-to questions. Output is deterministic, and model errors return short CLI messages or empty per-question batch answers.
+
+BM25 k1 changed only after the full public grid showed docs and code recall@5 both improved. The 2,000-character index stayed in place because smaller chunks did not improve both datasets together. The shorter generation limit is a modest resource saving with no measured F1 loss on the 20-question sample, although it did not materially reduce elapsed time.
 
 ## Challenges faced
 
-Question text often uses prose while source code uses identifiers. Splitting identifiers while preserving their full form improved code matching. Long files also require precise chunk offsets; generating every chunk directly from original string slices avoids newline normalization and off-by-one errors. A CPU-specific PyTorch source keeps installation practical on campus hardware.
+The original server answer focused on an unrelated x-request-id header even though the first retrieved chunk contained the vllm serve command. Giving how-to instructions priority in the prompt fixed that example. A worked example in another tested prompt leaked into unrelated answers, so it was not selected. Token overlap can also reward a wrong exact value: a response saying trust_remote_code defaults to True scored highly although the gold answer is False.
+
+Five hard answer failures from the comparison are:
+
+| Question topic | Gold fact | Generated fact | Gold source in tuned top 10? |
+| --- | --- | --- | --- |
+| Multimodal model interface | SupportsMultiModal | BaseProcessingInfo | Rank 8 |
+| Paged attention logits during qk_max | Raw query-key dot products before softmax | Normalized softmax values | Ranks 1, 2, 3 |
+| CPU quantization | AWQ, GPTQ, compressed-tensor INT8 W8A8 | FP8 W8A8 | No |
+| LLM trust_remote_code default | False | True | No |
+| FlashInfer prepare device-copy skip | is_profile_run is True | supports_apply_weight_on_input is False | No |
+
+These failures show two limits. The model can misread a retrieved source, as with logits, and lexical retrieval can miss a small config default or condition even at k=10. The tuning grid changes aggregate retrieval rather than patching individual questions.
 
 ## Resources
 
-- Robertson and Zaragoza, *The Probabilistic Relevance Framework: BM25 and Beyond* — lexical ranking background.
-- Python documentation, string slicing and text I/O — source layout and offset conventions.
-- Hugging Face Transformers documentation — Qwen model loading and generation.
-- Pydantic and Python Fire documentation — JSON contracts and CLI construction.
-- The provided project subject PDF — required paths, command signatures, and recall formula.
+- Robertson and Zaragoza, *The Probabilistic Relevance Framework: BM25 and Beyond*, for lexical ranking.
+- Python documentation on text I/O, string slicing, and context managers, for source offsets.
+- Hugging Face Transformers documentation and the Qwen3 model card, for chat templates and CPU generation.
+- PyTorch documentation on CPU threading and dynamic quantization, for the measured runtime probes.
+- Pydantic and Python Fire documentation, for validated JSON and the CLI.
+- The provided 42 project subject, for command signatures, result contracts, and evaluation targets.
 
-AI assistance was used to review the subject requirements, implement the initial chunking, indexing, CLI, and generation code, and revise documentation. The implementation was checked with static analysis, tests, span validation, and public-dataset measurements.
+**AI-usage draft — rewrite this paragraph in your own words before submission:** AI assistance helped implement and review the chunkers, BM25 index, CLI, generation prompt, experiments, tests, and documentation. I checked the result with static analysis, tests, real model runs, source-span validation, and public dataset measurements. I reviewed the retrieval and answer failures and can explain the code and its limitations.

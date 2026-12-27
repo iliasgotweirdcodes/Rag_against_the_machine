@@ -1,6 +1,7 @@
 """Load and save validated JSON files with short error messages."""
 
 import json
+import os
 import tempfile
 from pathlib import Path
 from typing import TypeVar
@@ -34,15 +35,24 @@ def load_json(path: str | Path, model_type: type[ModelT]) -> ModelT:
 
 
 def save_json(path: str | Path, model: BaseModel) -> None:
-    """Create parent directories and write a model as formatted JSON."""
+    """Write validated JSON atomically so a checkpoint stays readable."""
     file_path = Path(path)
+    temporary: Path | None = None
     try:
         file_path.parent.mkdir(parents=True, exist_ok=True)
-        with file_path.open("w", encoding="utf-8") as file:
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=file_path.parent,
+            prefix=f".{file_path.name}.", suffix=".tmp", delete=False,
+        ) as file:
+            temporary = Path(file.name)
             file.write(model.model_dump_json(indent=2))
             file.write("\n")
+        os.replace(temporary, file_path)
     except OSError as exc:
         raise ValueError(f"Cannot write {file_path}: {exc}") from exc
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
 
 
 def ensure_writable_directory(path: str | Path) -> Path:

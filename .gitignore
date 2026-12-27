@@ -37,3 +37,7 @@ checkpoints/
 *.h5
 *.zip
 *.subject.pdf
+moulinette/
+tools/moulinette/
+outputs/
+docs/DEFENSE_NOTES.md

@@ -17,6 +17,8 @@ from src.models import (
 )
 from src.retrieval import bm25
 
+MAX_K = 100
+
 
 def _check_positive(value: int, name: str) -> None:
     """Require a positive integer option."""
@@ -25,9 +27,17 @@ def _check_positive(value: int, name: str) -> None:
 
 
 def _check_k(k: int) -> None:
-    """Require a nonnegative result count."""
-    if isinstance(k, bool) or not isinstance(k, int) or k < 0:
-        raise ValueError("k must be a nonnegative integer")
+    """Require a practical positive result count."""
+    if isinstance(k, bool) or not isinstance(k, int) or not 1 <= k <= MAX_K:
+        raise ValueError(f"k must be an integer between 1 and {MAX_K}")
+
+
+def _check_query(query: str) -> str:
+    """Reject an empty question before searching or loading a model."""
+    question = str(query).strip()
+    if not question:
+        raise ValueError("query must not be empty")
+    return question
 
 
 def _output_path(directory: Path, input_path: str) -> Path:
@@ -37,7 +47,8 @@ def _output_path(directory: Path, input_path: str) -> Path:
 
 def _report_error(error: Exception) -> None:
     """Print a short CLI error without a traceback."""
-    print(f"Error: {error}")
+    detail = str(error).splitlines()[0] if str(error) else type(error).__name__
+    print(f"Error: {detail}")
 
 
 class Cli:
@@ -57,7 +68,7 @@ class Cli:
                 raise ValueError(f"Corpus directory not found: {corpus}")
             ensure_writable_directory(index_dir)
             bm25.build_index(corpus, Path(index_dir), max_chunk_size)
-        except (ValueError, OSError, RuntimeError) as exc:
+        except Exception as exc:
             _report_error(exc)
 
     def search(
@@ -68,16 +79,18 @@ class Cli:
     ) -> None:
         """Search the index for one question."""
         try:
-            question = str(query).strip()
+            question = _check_query(query)
             _check_k(k)
             sources = bm25.search(question, k, Path(index_dir))
+            if not sources:
+                raise ValueError("No matching sources found")
             result = MinimalSearchResults(
                 question_id=str(uuid4()),
                 question=question,
                 retrieved_sources=sources,
             )
             print(result.model_dump_json(indent=2))
-        except (ValueError, OSError, RuntimeError) as exc:
+        except Exception as exc:
             _report_error(exc)
 
     def search_dataset(
@@ -96,9 +109,10 @@ class Cli:
             _check_k(k)
             dataset = load_json(dataset_path, RagDataset)
             directory = ensure_writable_directory(save_directory)
+            bm25.load_index(Path(index_dir))
             results: list[MinimalSearchResults] = []
             for item in tqdm(dataset.rag_questions, desc="Searching"):
-                question = item.question.strip()
+                question = _check_query(item.question)
                 sources = bm25.search(
                     question, k, Path(index_dir),
                     "docs" if "_docs_" in Path(dataset_path).name else
@@ -116,7 +130,7 @@ class Cli:
                 output, StudentSearchResults(search_results=results, k=k)
             )
             print(f"Saved student_search_results to {output}")
-        except (ValueError, OSError, RuntimeError) as exc:
+        except Exception as exc:
             _report_error(exc)
 
     def answer(
@@ -125,13 +139,20 @@ class Cli:
         k: int = 10,
         index_dir: str = "data/processed",
         model_name: str = answerer.DEFAULT_MODEL,
+        context_token_budget: int = answerer.DEFAULT_CONTEXT_TOKEN_BUDGET,
+        max_new_tokens: int = answerer.DEFAULT_MAX_NEW_TOKENS,
     ) -> None:
         """Search and answer one question."""
         try:
-            question = str(query).strip()
+            question = _check_query(query)
             _check_k(k)
             sources = bm25.search(question, k, Path(index_dir))
-            answer = answerer.answer(question, sources, model_name)
+            if not sources:
+                raise ValueError("No matching sources found")
+            answer = answerer.answer(
+                question, sources, model_name,
+                context_token_budget, max_new_tokens,
+            )
             result = MinimalAnswer(
                 question_id=str(uuid4()),
                 question=question,
@@ -139,7 +160,7 @@ class Cli:
                 answer=answer,
             )
             print(result.model_dump_json(indent=2))
-        except (ValueError, OSError, RuntimeError) as exc:
+        except Exception as exc:
             _report_error(exc)
 
     def answer_dataset(
@@ -152,6 +173,8 @@ class Cli:
             "data/output/search_results_and_answer/UnansweredQuestions"
         ),
         model_name: str = answerer.DEFAULT_MODEL,
+        context_token_budget: int = answerer.DEFAULT_CONTEXT_TOKEN_BUDGET,
+        max_new_tokens: int = answerer.DEFAULT_MAX_NEW_TOKENS,
     ) -> None:
         """Generate answers for saved search results."""
         try:
@@ -159,30 +182,76 @@ class Cli:
                 student_search_results_path, StudentSearchResults
             )
             directory = ensure_writable_directory(save_directory)
-            answers: list[MinimalAnswer] = []
-            for item in tqdm(input_results.search_results, desc="Answering"):
-                question = item.question.strip()
-                text = answerer.answer(
-                    question, item.retrieved_sources, model_name
-                )
-                answers.append(
-                    MinimalAnswer(
-                        question_id=item.question_id,
-                        question=question,
-                        retrieved_sources=item.retrieved_sources,
-                        answer=text,
-                    )
-                )
             output = _output_path(directory, student_search_results_path)
-            save_json(
-                output,
-                StudentSearchResultsAndAnswer(
-                    search_results=answers,
-                    k=input_results.k,
-                ),
-            )
+            checkpoint = output.with_suffix(".partial.json")
+            answers: list[MinimalAnswer] = []
+            if checkpoint.exists():
+                saved = load_json(checkpoint, StudentSearchResultsAndAnswer)
+                expected = input_results.search_results
+                if (saved.k != input_results.k
+                        or len(saved.search_results) > len(expected)
+                        or any(
+                            answer.question_id != item.question_id
+                            or answer.question != item.question.strip()
+                            or answer.retrieved_sources
+                            != item.retrieved_sources
+                            for answer, item in zip(
+                                saved.search_results, expected
+                            )
+                        )):
+                    raise ValueError(
+                        f"Checkpoint does not match input: {checkpoint}"
+                    )
+                answers = saved.search_results
+                print(
+                    f"Resuming {len(answers)} completed answers "
+                    f"from {checkpoint}"
+                )
+            pending = input_results.search_results[len(answers):]
+            try:
+                for item in tqdm(pending, desc="Answering"):
+                    question = item.question.strip()
+                    try:
+                        _check_query(question)
+                        text = answerer.answer(
+                            question, item.retrieved_sources, model_name,
+                            context_token_budget, max_new_tokens,
+                        )
+                    except Exception as exc:
+                        _report_error(exc)
+                        text = ""
+                    answers.append(
+                        MinimalAnswer(
+                            question_id=item.question_id,
+                            question=question,
+                            retrieved_sources=item.retrieved_sources,
+                            answer=text,
+                        )
+                    )
+                    save_json(
+                        checkpoint,
+                        StudentSearchResultsAndAnswer(
+                            search_results=answers, k=input_results.k
+                        ),
+                    )
+            except KeyboardInterrupt:
+                save_json(
+                    checkpoint,
+                    StudentSearchResultsAndAnswer(
+                        search_results=answers, k=input_results.k
+                    ),
+                )
+                print(
+                    f"Interrupted; saved {len(answers)} answers "
+                    f"to {checkpoint}"
+                )
+                return
+            save_json(output, StudentSearchResultsAndAnswer(
+                search_results=answers, k=input_results.k
+            ))
+            checkpoint.unlink(missing_ok=True)
             print(f"Saved student_search_results_and_answer to {output}")
-        except (ValueError, OSError, RuntimeError) as exc:
+        except Exception as exc:
             _report_error(exc)
 
     def evaluate(
@@ -204,5 +273,5 @@ class Cli:
             scores = evaluation.recall_scores(dataset, results)
             for k, score in scores.items():
                 print(f"recall@{k}: {score:.3f}")
-        except (ValueError, OSError) as exc:
+        except Exception as exc:
             _report_error(exc)

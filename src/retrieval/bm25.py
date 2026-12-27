@@ -15,6 +15,8 @@ from src.chunking.python_chunker import chunk_python
 from src.models import MinimalSource
 
 INDEX_FILE = "bm25.pkl"
+DEFAULT_K1 = 1.5
+DEFAULT_B = 0.75
 TEXT_SUFFIXES = {".py", ".md", ".rst", ".txt", ".toml", ".yaml",
                  ".yml", ".json", ".sh", ".cmake", ".cpp", ".h",
                  ".hpp", ".cu", ".cuh", ".jinja", ".js"}
@@ -118,17 +120,25 @@ def load_index(index_path: Path) -> dict[str, Any]:
         with (index_path / INDEX_FILE).open("rb") as file:
             data: dict[str, Any] = pickle.load(file)
         return data
+    except FileNotFoundError as exc:
+        raise ValueError(
+            f"Index not found under {index_path}; run 'index' first"
+        ) from exc
     except (OSError, pickle.UnpicklingError, EOFError) as exc:
         raise ValueError(
             f"Cannot load index under {index_path}: {exc}"
         ) from exc
 
 
-def search(query: str, k: int, index_path: Path,
-           scope: str | None = None) -> list[MinimalSource]:
+def search(
+    query: str, k: int, index_path: Path, scope: str | None = None,
+    k1: float = DEFAULT_K1, b: float = DEFAULT_B,
+) -> list[MinimalSource]:
     """Rank chunks with BM25 and return source locations."""
     if k <= 0 or not query.strip():
         return []
+    if k1 <= 0 or not 0 <= b <= 1:
+        raise ValueError("BM25 needs k1 > 0 and b between 0 and 1")
     index = load_index(index_path)
     sources = index["sources"]
     lengths = index["lengths"]
@@ -145,8 +155,8 @@ def search(query: str, k: int, index_path: Path,
             continue
         idf = math.log1p((n - len(hits) + 0.5) / (len(hits) + 0.5))
         for doc_id, tf in hits:
-            length_norm = 1.2 * (0.25 + 0.75 * lengths[doc_id] / average)
-            score = idf * tf * 2.2 / (tf + length_norm)
+            length_norm = k1 * (1 - b + b * lengths[doc_id] / average)
+            score = idf * tf * (k1 + 1) / (tf + length_norm)
             scores[doc_id] += score * min(q_count, 2)
     if scope == "docs":
         for doc_id in scores:
