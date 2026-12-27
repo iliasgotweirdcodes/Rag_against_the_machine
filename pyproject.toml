@@ -25,6 +25,10 @@ exclude = ["data", ".venv"]
 module = ["fire", "tqdm"]
 ignore_missing_imports = true
 
+[[tool.mypy.overrides]]
+module = ["torch.*", "transformers.*"]
+follow_imports = "skip"
+
 [dependency-groups]
 dev = [
     "flake8>=7.4.1",
